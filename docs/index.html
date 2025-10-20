@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Cribbage — You vs Computer</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script crossorigin src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="bg-slate-50 text-slate-900">
+  <div id="root" class="p-4 text-sm">If you see this message, HTML loaded. If it stays like this, scripts didn't run.</div>
+
+  <script>
+    // simple preflight so we know libs loaded
+    (function(){
+      var r = document.getElementById('root');
+      r.textContent = "Preflight — React: " + (!!window.React) +
+        ", ReactDOM: " + (!!window.ReactDOM) +
+        ", Babel: " + (!!window.Babel);
+    })();
+  </script>
+
+  <script type="text/babel" data-presets="env,react">
+  (function(){
+    const { useState, useEffect, useMemo } = React;
+
+    // ===== Utilities =====
+    const SUITS=["♣","♦","♥","♠"], RANKS=["A","2","3","4","5","6","7","8","9","10","J","Q","K"];
+    const sum=a=>a.reduce((x,y)=>x+y,0);
+    const rankValueFor15=r=>r==="A"?1:(["J","Q","K"].includes(r)?10:parseInt(r,10));
+    const rankValueOrder=r=>RANKS.indexOf(r)+1;
+    function makeDeck(){let id=0,d=[];for(const s of SUITS)for(const r of RANKS)d.push({id:id++,rank:r,suit:s,val15:rankValueFor15(r),order:rankValueOrder(r)});return d;}
+    function shuffle(a){a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a;}
+    function formatCard(c){return c.rank+c.suit;}
+
+    // ===== Scoring =====
+    function combinations(arr,k){const res=[];(function rec(i,comb){if(comb.length===k){res.push(comb.slice());return}for(let j=i;j<arr.length;j++){comb.push(arr[j]);rec(j+1,comb);comb.pop()}})(0,[]);return res;}
+    function scorePairs(r){const c={};r.forEach(x=>c[x]=(c[x]||0)+1);let p=0;Object.values(c).forEach(n=>{if(n===2)p+=2;if(n===3)p+=6;if(n===4)p+=12});return p;}
+    function scoreRuns(cards){const m=new Map();cards.forEach(c=>m.set(c.order,(m.get(c.order)||0)+1));const o=[...m.keys()].sort((a,b)=>a-b);let bestL=0,bestM=1,L=0,M=1;for(let i=0;i<o.length;i++){if(i===0||o[i]===o[i-1]+1){L+=1;M*=m.get(o[i])}else{if(L>=3&&L>bestL){bestL=L;bestM=M}L=1;M=m.get(o[i])}}if(L>=3&&L>bestL){bestL=L;bestM=M}return bestL>=3?bestL*bestM:0;}
+    function scoreFifteens(cards){const v=cards.map(c=>c.val15);let p=0;for(let k=2;k<=cards.length;k++)for(const combo of combinations(v,k))if(sum(combo)===15)p+=2;return p;}
+    function scoreFlush(hand4,starter,isCrib){if(!hand4.length||!starter)return 0;const s=hand4[0].suit,all4=hand4.every(c=>c.suit===s);if(!all4)return 0;if(starter.suit===s)return 5;return isCrib?0:4;}
+    function scoreKnobs(hand4,starter){return starter && hand4.some(c=>c.rank==="J"&&c.suit===starter.suit)?1:0;}
+    function scoreHand(h4,starter,isCrib){ if(!starter) return 0; const all=h4.concat([starter]);return scoreFifteens(all)+scorePairs(all.map(c=>c.rank))+scoreRuns(all)+scoreFlush(h4,starter,!!isCrib)+scoreKnobs(h4,starter);}
+
+    // ** FIXED ** safe breakdown: early-return if starter missing
+    function scoreHandBreakdown(h4,starter,isCrib){
+      if(!starter) return { total: 0, lines: [] };
+      const lines=[], all=h4.concat([starter]); let total=0;
+      for(let k=2;k<=all.length;k++){
+        for(const combo of combinations(all,k)){
+          if(sum(combo.map(c=>c.val15))===15){lines.push("15: "+combo.map(formatCard).join(" + ")+" (2)"); total+=2;}
+        }
+      }
+      const counts={}; all.forEach(c=>counts[c.rank]=(counts[c.rank]||0)+1);
+      Object.keys(counts).forEach(rank=>{
+        const n=counts[rank];
+        if(n===2){lines.push("Pair of "+rank+"s (2)"); total+=2;}
+        if(n===3){lines.push("Three "+rank+"s (6)"); total+=6;}
+        if(n===4){lines.push("Four "+rank+"s (12)"); total+=12;}
+      });
+      const m=new Map(); all.forEach(c=>m.set(c.order,(m.get(c.order)||0)+1));
+      const ord=[...m.keys()].sort((a,b)=>a-b); let bestL=0,bestM=1,L=0,M=1;
+      for(let i=0;i<ord.length;i++){ if(i===0||ord[i]===ord[i-1]+1){L+=1;M*=m.get(ord[i])} else { if(L>=3&&L>bestL){bestL=L;bestM=M} L=1;M=m.get(ord[i])}}
+      if(L>=3&&L>bestL){bestL=L;bestM=M}
+      if(bestL>=3){lines.push("Run of "+bestL+(bestM>1?" x"+bestM:"")+" ("+(bestL*bestM)+")"); total+=bestL*bestM;}
+      const suit = h4.length ? h4[0].suit : null;
+      const all4 = h4.length && h4.every(c=>c.suit===suit);
+      if(all4){ if(starter && starter.suit===suit){lines.push("Flush of "+suit+" (5)"); total+=5;} else if(!isCrib){lines.push("Flush of "+suit+" (4)"); total+=4;}}
+      if(h4.some(c=>starter && c.rank==="J"&&c.suit===starter.suit)){lines.push("Nobs (1)"); total+=1;}
+      return { total, lines };
+    }
+
+    function scorePeggingForPlay(seq,card){
+      const s=seq.concat([card]); const count=sum(s.map(c=>c.val15));
+      let pts=0,notes=[]; if(count===15){pts+=2;notes.push("15 for 2")} if(count===31){pts+=2;notes.push("31 for 2")}
+      const n=s.length; if(n>=2){const r1=s[n-1].rank,r2=s[n-2].rank;if(r1===r2){pts+=2;notes.push("Pair for 2");if(n>=3&&s[n-3].rank===r1){pts+=4;notes.push("Three of a kind for 6");if(n>=4&&s[n-4].rank===r1){pts+=6;notes.push("Four of a kind for 12")}}}}
+      for(let len=Math.min(7,n);len>=3;len--){const slice=s.slice(n-len), ord=slice.map(c=>c.order).sort((a,b)=>a-b); let run=true; for(let i=1;i<ord.length;i++){if(ord[i]!==ord[i-1]+1){run=false;break}} if(run){pts+=len;notes.push("Run of "+len);break}}
+      return {pts,notes,count};
+    }
+
+    // ===== AI =====
+    function chooseDiscardAI(hand6,isDealer){
+      let best=null;
+      for(const keep of combinations(hand6,4)){
+        const toss=hand6.filter(c=>!keep.includes(c));
+        const rawPairs=scorePairs(keep.map(c=>c.rank));
+        const valSpread=Math.abs(15-sum(keep.map(c=>c.val15)));
+        const runPot=(new Set(keep.map(c=>c.order)).size>=4)?2:0;
+        const v=toss.map(c=>c.val15).sort((a,b)=>a-b).join(',');
+        const strong=["5,10","5,5","10,10","5,9","6,9","7,8","4,11"];
+        const cribMag=strong.includes(v)?3:0;
+        const score=rawPairs+runPot+(10-Math.min(valSpread,10))+(isDealer?cribMag:-cribMag);
+        if(!best||score>best.score) best={keep,toss,score};
+      }
+      return best?best.toss:hand6.slice(0,2);
+    }
+    function choosePegAI(hand,seq,oppPassed){
+      const current=sum(seq.map(c=>c.val15));
+      const legal=hand.filter(c=>c.val15+current<=31);
+      if(!legal.length) return null;
+      let best=null;
+      for(const card of legal){
+        const {pts}=scorePeggingForPlay(seq,card);
+        const safety=31-(current+card.val15);
+        const tie=-card.val15+(oppPassed?0.5:0);
+        const score=pts*10+safety/10+tie;
+        if(!best||score>best.score) best={card,score};
+      }
+      return best.card;
+    }
+
+    // ===== UI =====
+    function Card({card,onClick,disabled,selected}){
+      return (
+        <button onClick={onClick} disabled={disabled}
+          className={"relative m-1 w-14 h-20 rounded-2xl border text-sm shadow-sm transition "+(disabled?"opacity-50 bg-white":"bg-white")+(selected?" ring-4 ring-indigo-400":"")}
+          title={formatCard(card)}>
+          <div className="absolute top-1 left-2 font-bold">{card.rank}</div>
+          <div className="absolute bottom-1 right-2 text-xl">{card.suit}</div>
+        </button>
+      );
+    }
+    function ScoreTrack({human,ai}){
+      return (
+        <div className="grid grid-cols-2 gap-4 mt-2">
+          <div className="p-3 rounded-2xl bg-slate-100"><div className="text-xs uppercase tracking-wide text-slate-500">You</div><div className="text-2xl font-bold">{human}</div></div>
+          <div className="p-3 rounded-2xl bg-slate-100"><div className="text-xs uppercase tracking-wide text-slate-500">Computer</div><div className="text-2xl font-bold">{ai}</div></div>
+        </div>
+      );
+    }
+
+    // ===== Game =====
+    function CribbageApplet(){
+      const [deck,setDeck]=useState(shuffle(makeDeck()));
+      const [humanHand,setHumanHand]=useState([]), [aiHand,setAiHand]=useState([]);
+      const [crib,setCrib]=useState([]), [starter,setStarter]=useState(null);
+      const [dealerIsAI,setDealerIsAI]=useState(true), [phase,setPhase]=useState("deal");
+      const [message,setMessage]=useState("Welcome! Computer deals first.");
+      const [humanScore,setHumanScore]=useState(0), [aiScore,setAiScore]=useState(0);
+      const [selectedDiscards,setSelectedDiscards]=useState([]);
+      const [humanKept,setHumanKept]=useState([]), [aiKept,setAiKept]=useState([]);
+      const [peggingSeq,setPeggingSeq]=useState([]), [peggingLog,setPeggingLog]=useState([]);
+      const [turn,setTurn]=useState("ai"), [humanPassed,setHumanPassed]=useState(false), [aiPassed,setAiPassed]=useState(false);
+      const [muggins,setMuggins]=useState(true);
+      const [awaitHumanCount,setAwaitHumanCount]=useState(false), [awaitHumanCribCount,setAwaitHumanCribCount]=useState(false);
+      const [humanCountGuess,setHumanCountGuess]=useState(""), [humanCribGuess,setHumanCribGuess]=useState("");
+      const [showHumanBreakdown,setShowHumanBreakdown]=useState(false), [showAIBreakdown,setShowAIBreakdown]=useState(false), [showCribBreakdown,setShowCribBreakdown]=useState(false);
+
+      // deal
+      useEffect(()=>{ if(phase!=="deal")return; let d=deck; if(d.length<12)d=shuffle(makeDeck());
+        const h=d.slice(0,6), a=d.slice(6,12); setDeck(d.slice(12));
+        setHumanHand(h); setAiHand(a); setCrib([]); setStarter(null); setSelectedDiscards([]);
+        setPeggingSeq([]); setPeggingLog([]); setHumanPassed(false); setAiPassed(false);
+        setMessage("Select two cards to toss to the crib."); setPhase("discard");
+      },[phase]);
+
+      // ai discard
+      useEffect(()=>{ if(phase==="discard" && aiHand.length===6){ const toss=chooseDiscardAI(aiHand,dealerIsAI);
+        const keep=aiHand.filter(c=>!toss.includes(c)); setAiHand(keep); setCrib(prev=>dealerIsAI?prev.concat(toss):toss.concat(prev)); }
+      },[phase,aiHand,dealerIsAI]);
+
+      // cut starter and go pegging
+      useEffect(()=>{ if(phase==="discard" && humanHand.length===4 && aiHand.length===4 && crib.length===4){
+        let d=deck; if(!d.length)d=shuffle(makeDeck()); const cut=d[0]; setDeck(d.slice(1)); setStarter(cut);
+        if(cut.rank==="J"){ if(dealerIsAI){ setAiScore(s=>s+2); setMessage("Starter is a Jack — Dealer (Computer) scores 2!"); } else { setHumanScore(s=>s+2); setMessage("Starter is a Jack — Dealer (You) score 2!"); } }
+        else setMessage("Pegging phase! Computer leads if non-dealer.");
+        setHumanKept(humanHand); setAiKept(aiHand); setTurn(dealerIsAI?"human":"ai"); setPhase("pegging");
+      }},[phase,humanHand,aiHand,crib,dealerIsAI,deck]);
+
+      const currentCount=useMemo(()=>sum(peggingSeq.map(c=>c.val15)),[peggingSeq]);
+
+      function resetPeggingIfNeeded(nextTurn){
+        const noH=humanHand.every(c=>c.val15+currentCount>31), noA=aiHand.every(c=>c.val15+currentCount>31);
+        const should=currentCount===31||(humanPassed&&aiPassed)||(noH&&noA);
+        if(should){ if(currentCount!==31){ const last=nextTurn==='human'?'ai':'human'; if(last==='human')setHumanScore(s=>s+1); else setAiScore(s=>s+1); setPeggingLog(l=>l.concat([`Last card — ${last==='human'?'You':'Computer'} +1`])); }
+          setPeggingSeq([]); setHumanPassed(false); setAiPassed(false); setTurn(nextTurn); return; }
+        setTurn(nextTurn);
+      }
+
+      function toggleDiscard(card){ if(phase!=="discard")return; const sel=selectedDiscards.slice(); const i=sel.indexOf(card); if(i>=0)sel.splice(i,1); else sel.push(card); if(sel.length<=2)setSelectedDiscards(sel); }
+      function confirmDiscard(){ if(selectedDiscards.length!==2)return; const keep=humanHand.filter(c=>!selectedDiscards.includes(c));
+        setHumanHand(keep); setCrib(prev=>dealerIsAI?selectedDiscards.concat(prev):prev.concat(selectedDiscards)); setSelectedDiscards([]); }
+      function humanPlay(card){ if(phase!=="pegging"||turn!=="human")return; const projected=currentCount+card.val15; if(projected>31)return;
+        const {pts,notes}=scorePeggingForPlay(peggingSeq,card); setPeggingSeq(s=>s.concat([card])); setHumanHand(h=>h.filter(c=>c!==card));
+        if(pts)setHumanScore(s=>s+pts); setPeggingLog(l=>l.concat([`You played ${formatCard(card)}${notes.length?": "+notes.join(", "):""}`])); setHumanPassed(false);
+        setTimeout(()=>{ if(projected===31){ resetPeggingIfNeeded('ai'); return; } if(aiPassed){ const canContinue=humanHand.filter(c=>c!==card).some(c=>c.val15+projected<=31); if(canContinue){ setTurn('human'); return; } resetPeggingIfNeeded('ai'); } else setTurn('ai'); },60);
+      }
+      function humanGo(){ if(phase!=="pegging"||turn!=="human")return; setHumanPassed(true); setPeggingLog(l=>l.concat(["You say Go"])); setTurn('ai'); }
+
+      // ai pegging (with Go / last card handling)
+      useEffect(()=>{ if(phase!=="pegging"||turn!=="ai")return;
+        const current=currentCount, playable=aiHand.filter(c=>c.val15+current<=31);
+        if(!playable.length){ const humanCan=humanHand.some(c=>c.val15+current<=31); if(humanCan){ if(!aiPassed) setAiPassed(true); setPeggingLog(l=>l.concat(["Computer says Go"])); setTurn('human'); return; } if(!aiPassed) setAiPassed(true); resetPeggingIfNeeded('ai'); return; }
+        const choice=choosePegAI(aiHand,peggingSeq,humanPassed); if(!choice){ if(!aiPassed) setAiPassed(true); setPeggingLog(l=>l.concat(["Computer says Go"])); setTurn('human'); return; }
+        const {pts,notes}=scorePeggingForPlay(peggingSeq,choice), projected=current+choice.val15;
+        setPeggingSeq(s=>s.concat([choice])); setAiHand(h=>h.filter(c=>c!==choice)); if(pts)setAiScore(s=>s+pts);
+        setPeggingLog(l=>l.concat([`Computer played ${formatCard(choice)}${notes.length?": "+notes.join(", "):""}`])); setAiPassed(false);
+        setTurn('human');
+        setTimeout(()=>{ if(projected===31){ resetPeggingIfNeeded('human'); return; } if(humanPassed){ const aiCan=aiHand.filter(c=>c!==choice).some(c=>c.val15+projected<=31);
+          if(aiCan){ setTurn('ai'); return; } resetPeggingIfNeeded('human'); return; }
+          const humanCanNow=humanHand.some(c=>c.val15+projected<=31); if(!humanCanNow){ setHumanPassed(true); setPeggingLog(l=>l.concat(["You say Go"])); const aiCan=aiHand.filter(c=>c!==choice).some(c=>c.val15+projected<=31);
+            if(aiCan){ setTurn('ai'); return; } resetPeggingIfNeeded('human'); return; } },140);
+      },[turn,phase,aiHand,peggingSeq,humanPassed,aiPassed,currentCount,humanHand]);
+
+      // end pegging -> count
+      useEffect(()=>{ if(phase!=="pegging")return; const bothEmpty=humanHand.length===0 && aiHand.length===0;
+        if(bothEmpty){ if(peggingSeq.length>0 && currentCount<31){ const last=turn==='human'?'ai':'human'; if(last==='human') setHumanScore(s=>s+1); else setAiScore(s=>s+1); setPeggingLog(l=>l.concat([`Last card — ${last==='human'?'You':'Computer'} +1`])); }
+          setPhase('count'); setMessage('Counting hands… Muggins is '+(muggins?'ON':'OFF')); } },[phase,humanHand,aiHand,peggingSeq,currentCount,turn,muggins]);
+
+      // counting (muggins ON/OFF)
+      useEffect(()=>{ if(phase!=="count"||!starter)return;
+        if(!muggins){
+          const hPts=scoreHand(humanKept,starter,false), aPts=scoreHand(aiKept,starter,false), cPts=scoreHand(crib,starter,true);
+          if(dealerIsAI){ setHumanScore(s=>s+hPts); setAiScore(s=>s+aPts+cPts); setPeggingLog(l=>l.concat([`You count ${hPts}`,`Computer counts ${aPts}`,`Crib counts ${cPts}`])); }
+          else { setAiScore(s=>s+aPts); setHumanScore(s=>s+hPts+(dealerIsAI?0:cPts)); const who=dealerIsAI?"Computer":"You"; setPeggingLog(l=>l.concat([`Computer counts ${aPts}`,`You count ${hPts}`,`${who}'s crib counts ${cPts}`])); if(dealerIsAI) setAiScore(s=>s+cPts); else setHumanScore(s=>s+cPts); }
+          setTimeout(()=>setPhase('next'),300);
+          return;
+        }
+        const handList=(humanKept||[]).map(formatCard).join(' ');
+        if(dealerIsAI){ setAwaitHumanCount(true); setMessage('Muggins: Count your hand ('+handList+')'); }
+        else { const aPts=scoreHand(aiKept,starter,false); setAiScore(s=>s+aPts); setPeggingLog(l=>l.concat([`Computer counts ${aPts}`])); setAwaitHumanCount(true); setMessage('Muggins: Count your hand ('+handList+')'); }
+      },[phase,starter,dealerIsAI,muggins,humanKept,aiKept,crib]);
+
+      function clampNonNegInt(x){const n=parseInt(x,10);return isNaN(n)||n<0?0:n;}
+      function submitHumanHandCount(){
+        const actual=scoreHand(humanKept,starter,false);
+        const guess=clampNonNegInt(humanCountGuess);
+        const award=Math.min(guess,actual);
+        const diff=Math.abs(actual-guess);
+        setHumanScore(s=>s+award);
+        if(diff>0){ setAiScore(s=>s+diff); setPeggingLog(l=>l.concat([`Muggins! Computer claims ${diff}`])); }
+        setPeggingLog(l=>l.concat([`You declared ${guess} (actual ${actual})`]));
+        setAwaitHumanCount(false); setHumanCountGuess("");
+        if(dealerIsAI){
+          const aPts=scoreHand(aiKept,starter,false), cPts=scoreHand(crib,starter,true);
+          setAiScore(s=>s+aPts+cPts);
+          setPeggingLog(l=>l.concat([`Computer counts ${aPts}`,`Crib counts ${cPts}`]));
+          setTimeout(()=>setPhase('next'),300);
+        } else {
+          setAwaitHumanCribCount(true);
+          const cribList=(crib||[]).map(formatCard).join(' ');
+          setMessage('Muggins: Count your CRIB ('+cribList+')');
+        }
+      }
+      function submitHumanCribCount(){
+        const actual=scoreHand(crib,starter,true);
+        const guess=clampNonNegInt(humanCribGuess);
+        const award=Math.min(guess,actual);
+        const diff=Math.abs(actual-guess);
+        setHumanScore(s=>s+award);
+        if(diff>0){ setAiScore(s=>s+diff); setPeggingLog(l=>l.concat([`Muggins! Computer claims ${diff} from crib`])); }
+        setPeggingLog(l=>l.concat([`You declared crib ${guess} (actual ${actual})`]));
+        setAwaitHumanCribCount(false);
+        setHumanCribGuess("");
+        setTimeout(()=>setPhase('next'),300);
+      }
+
+      // next hand
+      useEffect(()=>{ if(phase!=="next")return; if(humanScore>=121||aiScore>=121)return; setDealerIsAI(p=>!p); setPhase('deal'); },[phase]);
+      function newGame(){ setDeck(shuffle(makeDeck())); setHumanHand([]); setAiHand([]); setCrib([]); setStarter(null); setDealerIsAI(true); setPhase('deal'); setMessage('New game! Computer deals first.'); setHumanScore(0); setAiScore(0); setPeggingSeq([]); setPeggingLog([]); setTurn('ai'); setHumanPassed(false); setAiPassed(false); setSelectedDiscards([]); setHumanKept([]); setAiKept([]); setAwaitHumanCount(false); setAwaitHumanCribCount(false); setHumanCountGuess(""); setHumanCribGuess(""); setShowHumanBreakdown(false); setShowAIBreakdown(false); setShowCribBreakdown(false); }
+
+      const humanBD=useMemo(()=>scoreHandBreakdown(humanKept,starter,false),[humanKept,starter]);
+      const aiBD=useMemo(()=>scoreHandBreakdown(aiKept,starter,false),[aiKept,starter]);
+      const cribBD=useMemo(()=>scoreHandBreakdown(crib,starter,true),[crib,starter]);
+
+      const currentPlayable=humanHand.filter(c=>c.val15+currentCount<=31);
+      const gameOver=humanScore>=121||aiScore>=121;
+
+      return (
+        <div className="min-h-screen p-4">
+          <div className="max-w-5xl mx-auto">
+            <header className="flex items-center justify-between mb-4">
+              <h1 className="text-2xl font-bold">Cribbage — You vs Computer</h1>
+              <div className="flex items-center gap-3">
+                <label className="flex items-center gap-2 text-sm select-none">
+                  <input type="checkbox" checked={muggins} onChange={e=>setMuggins(e.target.checked)} /> Muggins
+                </label>
+                <button className="px-3 py-2 bg-white rounded-xl border shadow-sm" onClick={newGame}>New Game</button>
+              </div>
+            </header>
+
+            <ScoreTrack human={humanScore} ai={aiScore} />
+
+            {gameOver && (
+              <div className="mt-3 p-3 rounded-2xl bg-emerald-100 border border-emerald-200">
+                <div className="font-semibold">{humanScore>=121?"You win! 🎉":"Computer wins!"}</div>
+                <div className="text-sm">Start a new game to play again.</div>
+              </div>
+            )}
+
+            <div className="mt-4 p-4 rounded-2xl bg-white border shadow-sm">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="px-2 py-1 rounded-full bg-slate-100">Dealer: {dealerIsAI?"Computer":"You"}</span>
+                <span className="px-2 py-1 rounded-full bg-slate-100">Phase: {phase}</span>
+                {starter && (<span className="px-2 py-1 rounded-full bg-indigo-50 border border-indigo-200">Starter: {starter.rank}{starter.suit}</span>)}
+              </div>
+              <p className="mt-2 text-slate-700">{message}</p>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mt-4">
+              <div className="lg:col-span-2 p-4 rounded-2xl bg-white border shadow-sm">
+                <div className="text-sm font-semibold mb-2">
+                  Your Hand {phase==="discard" && <span className="text-slate-500 font-normal">(select 2 to toss)</span>}
+                </div>
+                <div className="flex flex-wrap">
+                  {humanHand.map(c=>(
+                    <Card key={c.id} card={c}
+                      onClick={()=> phase==='discard'?toggleDiscard(c):humanPlay(c)}
+                      disabled={phase==='pegging' && (turn!=="human" || c.val15+currentCount>31 || gameOver)}
+                      selected={selectedDiscards.includes(c)}
+                    />
+                  ))}
+                </div>
+
+                {phase==='discard' && (
+                  <button className={"mt-2 px-3 py-2 rounded-xl border shadow-sm "+(selectedDiscards.length===2?"bg-indigo-600 text-white":"bg-white")}
+                          onClick={confirmDiscard} disabled={selectedDiscards.length!==2}>Toss to Crib</button>
+                )}
+
+                {phase==='pegging' && turn==='human' && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <span className="text-sm">Count: <span className="font-semibold">{currentCount}</span></span>
+                    <button className="px-3 py-2 rounded-xl border shadow-sm bg-white disabled:opacity-50" onClick={humanGo} disabled={currentPlayable.length>0}>Go</button>
+                  </div>
+                )}
+
+                {phase==='count' && starter && (
+                  <div className="mt-3 text-sm space-y-2">
+                    {!muggins && (
+                      <>
+                        <div className="flex items-center gap-2">
+                          <span>Your hand scores <b>{humanBD.total}</b></span>
+                          <button className="px-2 py-1 text-xs rounded border bg-white" onClick={()=>setShowHumanBreakdown(s=>!s)}>{showHumanBreakdown?"Hide":"Show"} breakdown</button>
+                        </div>
+                        {showHumanBreakdown && <ul className="list-disc ml-6 text-xs">{humanBD.lines.map((ln,i)=>(<li key={i}>{ln}</li>))}</ul>}
+                        <div className="flex items-center gap-2">
+                          <span>Computer hand scores <b>{aiBD.total}</b></span>
+                          <button className="px-2 py-1 text-xs rounded border bg-white" onClick={()=>setShowAIBreakdown(s=>!s)}>{showAIBreakdown?"Hide":"Show"} breakdown</button>
+                        </div>
+                        {showAIBreakdown && <ul className="list-disc ml-6 text-xs">{aiBD.lines.map((ln,i)=>(<li key={i}>{ln}</li>))}</ul>}
+                        <div className="flex items-center gap-2">
+                          <span>{dealerIsAI?"Computer's":"Your"} crib scores <b>{cribBD.total}</b></span>
+                          <button className="px-2 py-1 text-xs rounded border bg-white" onClick={()=>setShowCribBreakdown(s=>!s)}>{showCribBreakdown?"Hide":"Show"} breakdown</button>
+                        </div>
+                        {showCribBreakdown && <ul className="list-disc ml-6 text-xs">{cribBD.lines.map((ln,i)=>(<li key={i}>{ln}</li>))}</ul>}
+                      </>
+                    )}
+
+                    {muggins && awaitHumanCount && (
+                      <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200">
+                        <div className="font-semibold mb-2">Muggins: Count your hand</div>
+                        <div className="flex items-center gap-2">
+                          <input className="px-2 py-1 border rounded" type="number" min="0" value={humanCountGuess} onChange={e=>setHumanCountGuess(e.target.value)} />
+                          <button className="px-3 py-1 rounded border bg-white" onClick={submitHumanHandCount}>Submit hand count</button>
+                          <button className="px-2 py-1 text-xs rounded border bg-white" onClick={()=>setShowHumanBreakdown(s=>!s)}>{showHumanBreakdown?"Hide":"Show"} breakdown (reveals actual)</button>
+                        </div>
+                        {showHumanBreakdown && <ul className="list-disc ml-6 text-xs mt-2">{humanBD.lines.map((ln,i)=>(<li key={i}>{ln}</li>))}</ul>}
+                      </div>
+                    )}
+
+                    {muggins && awaitHumanCribCount && (
+                      <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200">
+                        <div className="font-semibold mb-2">Muggins: Count your crib</div>
+                        <div className="flex items-center gap-2">
+                          <input className="px-2 py-1 border rounded" type="number" min="0" value={humanCribGuess} onChange={e=>setHumanCribGuess(e.target.value)} />
+                          <button className="px-3 py-1 rounded border bg-white" onClick={submitHumanCribCount}>Submit crib count</button>
+                          <button className="px-2 py-1 text-xs rounded border bg-white" onClick={()=>setShowCribBreakdown(s=>!s)}>{showCribBreakdown?"Hide":"Show"} breakdown (reveals actual)</button>
+                        </div>
+                        {showCribBreakdown && <ul className="list-disc ml-6 text-xs mt-2">{cribBD.lines.map((ln,i)=>(<li key={i}>{ln}</li>))}</ul>}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-4 rounded-2xl bg-white border shadow-sm">
+                <div className="text-sm font-semibold mb-2">Table</div>
+                <div className="text-sm">Pegging count: <b>{currentCount}</b></div>
+                <div className="mt-2 flex flex-wrap p-2 rounded-xl bg-slate-50 border" style={{minHeight:'84px'}}>
+                  {peggingSeq.map((c,i)=>(<div key={i} className="m-1 w-10 h-14 rounded-lg border bg-white flex items-center justify-center text-xs">{c.rank}{c.suit}</div>))}
+                </div>
+
+                <div className="mt-4 text-sm font-semibold">Crib ({dealerIsAI?"Computer":"You"})</div>
+                <div className="flex flex-wrap">
+                  {(phase==='count'||gameOver)? crib.map(c=>(<div key={c.id} className="m-1 w-10 h-14 rounded-lg border bg-white flex items-center justify-center text-xs">{c.rank}{c.suit}</div>)) :
+                    (<div className="m-1 w-10 h-14 rounded-lg border bg-slate-100 flex items-center justify-center text-xs">Hidden</div>)}
+                </div>
+
+                <div className="mt-4 text-sm font-semibold">Log</div>
+                <div className="mt-1 h-56 overflow-auto p-2 rounded-xl bg-slate-50 border text-xs space-y-1">
+                  {peggingLog.map((line,i)=>(<div key={i}>• {line}</div>))}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 p-4 rounded-2xl bg-white border shadow-sm">
+              <div className="text-sm font-semibold mb-2">Computer Hand {(phase==='count'||gameOver)?'(revealed)':'(hidden)'}</div>
+              <div className="flex flex-wrap">
+                {(phase==='count'||gameOver)? aiHand.map(c=>(<div key={c.id} className="m-1 w-10 h-14 rounded-lg border bg-white flex items-center justify-center text-xs">{c.rank}{c.suit}</div>)) :
+                  aiHand.map((c,i)=>(<div key={i} className="m-1 w-10 h-14 rounded-lg border bg-slate-100"></div>))}
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    document.getElementById('root').textContent = "Babel basic ran… mounting app next";
+    const root=ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<CribbageApplet/>);
+  })();
+  </script>
+
+  <script>
+    // last-chance in-page error box
+    window.addEventListener('error', function(ev){
+      var el = document.getElementById('root');
+      if(!el) return;
+      el.innerHTML =
+        '<div style="padding:12px;background:#fee;border:1px solid #fca;color:#900;border-radius:8px;">' +
+        '<div style="font-weight:700;margin-bottom:6px;">App runtime error</div>' +
+        '<pre style="white-space:pre-wrap">' + (ev && ev.error && (ev.error.stack || ev.error.message) || (ev.message || 'Unknown error')) + '</pre>' +
+        '</div>';
+    });
+  </script>
+</body>
+</html>
